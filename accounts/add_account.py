@@ -5,9 +5,9 @@ Never upload that file or share its contents.
 """
 from __future__ import annotations
 
+import asyncio
 import getpass
 import json
-import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -133,6 +133,7 @@ def looks_like_two_factor_error(error: Exception) -> bool:
         "two-factor",
         "2fa",
         "validatepassword",
+        "no access_token found",
     )
     return any(marker in message for marker in markers)
 
@@ -185,7 +186,7 @@ def add_account() -> None:
 
     print("\nدر حال بررسی اتصال اکانت...")
     try:
-        account_title = __import__("asyncio").run(verify_token(token))
+        account_title = asyncio.run(verify_token(token))
     except Exception as exc:
         print(f"توکن دریافت شد، اما بررسی اتصال موفق نبود ({type(exc).__name__}).")
         print("برای جلوگیری از ثبت نشست نامعتبر، چیزی در کانفیگ ذخیره نشد.")
