@@ -1,2 +1,2 @@
-# Unofficial Bale client; review README warning before use.
-balelink==0.1.0
+# Bale SDK only for Bale account authentication and API access.
+bale-sdk==0.1.1
