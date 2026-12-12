@@ -1,143 +1,222 @@
-"""Add one personal Bale account using an interactive local login.
+"""Add a personal Bale account using bale-sdk only.
 
-Credentials and session files are never written to this repository.
+Access tokens are stored in the local, git-ignored config/accounts.json file.
+Never upload that file or share its contents.
 """
 from __future__ import annotations
 
-import asyncio
 import getpass
 import json
+import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 try:
-    from balelink import BaleClient
+    from bale import BaleClient, auth, pb
 except ImportError:
-    print("کتابخانه نصب نیست. ابتدا اجرا کن: pip install -r requirements.txt")
+    print("کتابخانه نصب نیست. اجرا کن: pip install -r requirements.txt")
     raise SystemExit(1)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = PROJECT_ROOT / "config"
-REGISTRY_FILE = CONFIG_DIR / "accounts.json"
-
-# Session files stay outside the Git repository.
-SESSION_DIR = Path.home() / ".accountmanager" / "sessions"
+CONFIG_FILE = CONFIG_DIR / "accounts.json"
 
 
-def load_registry() -> dict[str, Any]:
-    """Load local account metadata; this file contains no credentials."""
-    if not REGISTRY_FILE.exists():
+def normalize_phone(value: str) -> int:
+    """Convert a phone number to Bale's international integer format."""
+    translation = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    digits = re.sub(r"\D", "", value.translate(translation))
+
+    if digits.startswith("00"):
+        digits = digits[2:]
+    elif digits.startswith("0"):
+        # Local Iranian mobile format.
+        digits = "98" + digits[1:]
+
+    if not digits or len(digits) < 10:
+        raise ValueError("شماره تلفن معتبر نیست. شماره را با کد کشور وارد کن.")
+
+    return int(digits)
+
+
+def load_config() -> dict[str, Any]:
+    """Read the local account registry."""
+    if not CONFIG_FILE.exists():
         return {"accounts": []}
 
     try:
-        data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError("فایل فهرست اکانت‌ها خراب یا غیرقابل‌خواندن است.") from exc
+        raise RuntimeError("فایل config/accounts.json قابل‌خواندن نیست.") from exc
 
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
-        raise RuntimeError("ساختار فایل فهرست اکانت‌ها معتبر نیست.")
+        raise RuntimeError("ساختار فایل accounts.json معتبر نیست.")
 
     return data
 
 
-def save_registry(data: dict[str, Any]) -> None:
-    """Save non-secret account metadata with restrictive permissions."""
+def save_config(data: dict[str, Any]) -> None:
+    """Write tokens locally with owner-only permissions."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_DIR.chmod(0o700)
 
-    temporary_file = REGISTRY_FILE.with_suffix(".tmp")
-    temporary_file.write_text(
+    temp_file = CONFIG_FILE.with_suffix(".tmp")
+    temp_file.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    temporary_file.chmod(0o600)
-    temporary_file.replace(REGISTRY_FILE)
-    REGISTRY_FILE.chmod(0o600)
+    temp_file.chmod(0o600)
+    temp_file.replace(CONFIG_FILE)
+    CONFIG_FILE.chmod(0o600)
 
 
-def next_account_name(accounts: list[dict[str, Any]]) -> str:
-    """Return the next unused account_### session name."""
-    used_names = {str(item.get("session", "")) for item in accounts}
-
-    number = 1
-    while True:
-        name = f"account_{number:03d}"
-        if name not in used_names and not (SESSION_DIR / f"{name}.bale").exists():
-            return name
-        number += 1
+def mask_phone(phone: int) -> str:
+    digits = str(phone)
+    return "****" + digits[-4:]
 
 
-def mask_phone(phone: str) -> str:
-    """Keep only the last four digits for the local account label."""
-    digits = re.sub(r"\D", "", phone)
-    return f"****{digits[-4:]}" if len(digits) >= 4 else "****"
+def next_account_id(accounts: list[dict[str, Any]]) -> str:
+    used = {str(item.get("id", "")) for item in accounts}
+    index = 1
+    while f"account_{index:03d}" in used:
+        index += 1
+    return f"account_{index:03d}"
 
 
-async def add_account() -> None:
-    SESSION_DIR.mkdir(parents=True, exist_ok=True)
-    SESSION_DIR.chmod(0o700)
+def extract_token(data: bytes, cookies: list[str]) -> str:
+    """Extract the JWT from a bale-sdk authentication response."""
+    match = re.search(
+        rb"(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)",
+        data,
+    )
+    if match:
+        return match.group(1).decode("ascii")
 
-    registry = load_registry()
-    session_name = next_account_name(registry["accounts"])
+    for cookie in cookies:
+        found = re.match(r"\s*access_token=([^;]+)", cookie)
+        if found:
+            return found.group(1)
 
-    print("\n=== افزودن اکانت بله ===")
-    print("اطلاعات ورود فقط در همین محیط محلی وارد می‌شوند.")
-    phone = input("شماره تلفن: ").strip()
+    raise RuntimeError("توکن ورود از پاسخ SDK دریافت نشد.")
 
-    if not phone:
-        print("شماره تلفن وارد نشده است.")
+
+def validate_two_factor(transaction_hash: str, password: str) -> str:
+    """Complete 2FA through bale-sdk's own auth transport and protobufs.
+
+    bale-sdk currently exposes ValidatePassword in its generated RPC schema,
+    but does not yet provide a public helper for the pre-token login step.
+    This uses the SDK's own private gRPC-Web helper; it may change in a future
+    SDK release.
+    """
+    request = pb.ValidatePasswordRequest()
+    request.transactionHash = transaction_hash
+    request.password = password
+    request.isJwt.value = True
+
+    response_data, cookies = auth._post_grpc_web(
+        "/bale.auth.v1.Auth/ValidatePassword",
+        request.SerializeToString(),
+    )
+    return extract_token(response_data, cookies)
+
+
+def looks_like_two_factor_error(error: Exception) -> bool:
+    message = str(error).lower()
+    markers = (
+        "password_required",
+        "password required",
+        "two factor",
+        "two-factor",
+        "2fa",
+        "validatepassword",
+    )
+    return any(marker in message for marker in markers)
+
+
+async def verify_token(token: str) -> str:
+    """Verify the token by connecting with BaleClient and reading own profile."""
+    async with BaleClient(token) as client:
+        me = await client.get_me()
+        return getattr(me, "title", "") or "اکانت بله"
+
+
+def add_account() -> None:
+    print("\n=== افزودن اکانت بله با bale-sdk ===")
+    print("شماره، کد و رمز فقط در همین ترمینال وارد می‌شوند.")
+    print("برای لغو، هر زمان Ctrl+C بزن.\n")
+
+    phone_text = input("شماره تلفن با کد کشور: ").strip()
+    phone = normalize_phone(phone_text)
+
+    config = load_config()
+    account_id = next_account_id(config["accounts"])
+
+    print("\nدر حال درخواست کد تأیید از بله...")
+    auth_session = auth.start_phone_auth(phone)
+
+    otp = getpass.getpass("کد تأیید: ").strip()
+    if not otp:
+        print("کد تأیید وارد نشد.")
         return
 
-    client = BaleClient(
-        session_name,
-        directory=SESSION_DIR,
-        min_send_interval=1.0,
-    )
-
     try:
-        print("\nدرخواست کد تأیید...")
-        await client.login(
-            phone,
-            code=lambda: getpass.getpass("کد تأیید: "),
-            password=lambda: getpass.getpass("رمز دومرحله‌ای (در صورت درخواست): "),
-            attempts=3,
-        )
-
-        if not client.is_logged_in:
-            raise RuntimeError("ورود تأیید نشد.")
-
-        registry["accounts"].append({
-            "id": session_name,
-            "session": session_name,
-            "phone_masked": mask_phone(phone),
-            "added_at": datetime.now(timezone.utc).isoformat(),
-        })
-        save_registry(registry)
-
-        print("\nورود موفق بود و اکانت به فهرست محلی اضافه شد.")
-        print(f"شناسه اکانت: {session_name}")
-        print(f"شماره: {mask_phone(phone)}")
-        print("فایل نشست خارج از ریپازیتوری ذخیره شده است.")
-
-    except KeyboardInterrupt:
-        print("\nفرایند ورود لغو شد.")
+        result = auth.validate_code(auth_session.transaction_hash, otp)
+        token = result.access_token
     except Exception as exc:
-        # Avoid printing exception details that may contain account data.
-        print(f"ورود ناموفق بود ({type(exc).__name__}).")
-        print("کد یا رمز را بررسی کن و بعداً دوباره تلاش کن.")
+        if not looks_like_two_factor_error(exc):
+            print(f"تأیید کد ناموفق بود ({type(exc).__name__}).")
+            print("کد را بررسی کن یا بعداً دوباره تلاش کن.")
+            return
+
+        password = getpass.getpass("رمز دومرحله‌ای بله: ")
+        if not password:
+            print("رمز دومرحله‌ای وارد نشد.")
+            return
+
+        token = validate_two_factor(auth_session.transaction_hash, password)
+
+    if not token:
+        print("ورود کامل نشد؛ توکن دریافت نشد.")
+        return
+
+    print("\nدر حال بررسی اتصال اکانت...")
+    try:
+        account_title = __import__("asyncio").run(verify_token(token))
+    except Exception as exc:
+        print(f"توکن دریافت شد، اما بررسی اتصال موفق نبود ({type(exc).__name__}).")
+        print("برای جلوگیری از ثبت نشست نامعتبر، چیزی در کانفیگ ذخیره نشد.")
+        return
+
+    config["accounts"].append({
+        "id": account_id,
+        "phone_masked": mask_phone(phone),
+        "title": account_title,
+        "access_token": token,
+        "added_at": datetime.now(timezone.utc).isoformat(),
+    })
+    save_config(config)
+
+    print("\nاکانت با موفقیت اضافه شد.")
+    print(f"شناسه: {account_id}")
+    print(f"نام: {account_title}")
+    print(f"شماره: {mask_phone(phone)}")
+    print("Access Token در config/accounts.json ذخیره شد.")
+    print("این فایل محلی و در Git نادیده گرفته می‌شود.")
 
 
 def main() -> None:
     try:
-        asyncio.run(add_account())
+        add_account()
     except KeyboardInterrupt:
-        print("\nلغو شد.")
-    except RuntimeError as exc:
-        print(f"خطا: {exc}")
-        raise SystemExit(1)
+        print("\nفرایند لغو شد.")
+    except Exception as exc:
+        # Never print token, OTP, password, or raw server response.
+        print(f"افزودن اکانت ناموفق بود ({type(exc).__name__}).")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
