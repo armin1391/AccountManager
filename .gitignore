@@ -7,6 +7,5 @@ config/accounts.json
 *.bale
 *.phones.json
 .accountmanager/
-.balelink/
 logs/
 *.log
