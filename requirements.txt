@@ -1,0 +1,2 @@
+# Unofficial Bale client; review README warning before use.
+balelink==0.1.0
