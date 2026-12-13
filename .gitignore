@@ -3,8 +3,14 @@ __pycache__/
 .venv/
 venv/
 .env
+
+# Local credentials: access tokens and account metadata
 config/accounts.json
+config/accounts.tmp
+config/*.tmp
+config/sessions/
 *.bale
+
 *.phones.json
 .accountmanager/
 logs/
