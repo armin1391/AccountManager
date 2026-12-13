@@ -1,49 +1,61 @@
 """Receive authorized /join tracking commands in Bale chats.
 
-The listener only selects/reserves account records and replies with status.
-It never calls a group-join method.
+Only account selection/reservation and status replies are performed.
+No automated group joining is implemented.
 """
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
-
-try:
-    from aiobale import Client, Dispatcher, F
-except ImportError as exc:
-    raise RuntimeError("aiobale-py نصب نیست؛ requirements.txt را نصب کن.") from exc
 
 from group_manager import process_chat_command
 
+ROOT = Path(__file__).resolve().parent
+SESSIONS_DIR = (ROOT / "config" / "sessions").resolve()
+
 
 async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
-    valid_accounts = [
-        item for item in accounts
-        if item.get("access_token") and item.get("session_file") and item.get("user_id")
-    ]
-    if not valid_accounts:
-        print("هیچ اکانت آماده‌ای برای دریافت دستورهای چت وجود ندارد.")
+    try:
+        from aiobale import Client, Dispatcher, F
+    except ImportError:
+        print("aiobale-py نصب نیست؛ ابتدا requirements.txt را نصب کن.")
         return
 
-    # Only messages sent by one of the user's own saved accounts are accepted.
-    authorized_sender_ids = {str(item["user_id"]) for item in valid_accounts}
+    ready = []
+    for item in accounts:
+        if not (item.get("access_token") and item.get("session_file") and item.get("user_id")):
+            continue
+        session_path = (ROOT / str(item["session_file"])).resolve()
+        try:
+            session_path.relative_to(SESSIONS_DIR)
+        except ValueError:
+            continue
+        if session_path.is_file():
+            ready.append((item, session_path))
+
+    if not ready:
+        print("اکانت آماده‌ای برای دریافت دستورهای چت پیدا نشد.")
+        return
+
+    # Commands are accepted only from one of the user's saved accounts.
+    authorized_sender_ids = {str(item["user_id"]) for item, _ in ready}
     clients: list[Client] = []
     seen_messages: set[tuple[str, str]] = set()
     seen_lock = asyncio.Lock()
 
-    for item in valid_accounts:
+    for item, session_path in ready:
         dispatcher = Dispatcher()
         client = Client(
             dispatcher,
-            session_file=str(item["session_file"]),
+            session_file=str(session_path),
             token=str(item["access_token"]),
         )
         clients.append(client)
 
         @dispatcher.message(F.text.startswith("/join"))
         async def join_command_handler(message, client: Client):
-            sender_id = str(getattr(message, "sender_id", ""))
-            if sender_id not in authorized_sender_ids:
+            if str(getattr(message, "sender_id", "")) not in authorized_sender_ids:
                 return
 
             chat = getattr(message, "chat", None)
@@ -65,8 +77,8 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
             if response:
                 await message.reply(response)
 
-    print(f"دریافت‌کننده دستورهای چت برای {len(clients)} اکانت آماده می‌شود.")
-    print("در چت بله دستور /join @group 2 را بفرست. برای توقف Ctrl+C بزن.")
+    print(f"دریافت‌کننده برای {len(clients)} اکانت آماده است.")
+    print("در چت بله دستور /join @group 2 را بفرست؛ برای توقف Ctrl+C بزن.")
     try:
         await asyncio.gather(*(client.start() for client in clients))
     finally:
