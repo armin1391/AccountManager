@@ -68,7 +68,8 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
         if isinstance(consent, dict) and consent.get("status") == "approved" and consent.get("scope") == "manual_group_management" and consent.get("version") == CONSENT_VERSION:
             print(f"رضایت {account.get('id', 'اکانت')} قبلاً ثبت شده است. ✅")
             continue
-        print()\n        print("======================================")
+        print()
+        print("======================================")
         print(f"ثبت رضایت برای اکانت: {account.get('id', 'نامشخص')}")
         print(f"شناسه اکانت: {account.get('user_id', 'نامشخص')}")
         print("این رضایت فقط برای قابلیت‌های مجاز مدیریت دستی گروه است.")
