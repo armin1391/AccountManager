@@ -60,6 +60,7 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
         print("اکانت آماده‌ای برای دریافت دستورهای چت پیدا نشد.")
         return
 
+    authorized_sender_ids = {str(item["user_id"]) for item, _ in ready}
     clients: list[Client] = []
     seen_messages: set[tuple[str, str]] = set()
     seen_lock = asyncio.Lock()
@@ -70,35 +71,37 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
         account_id = str(account["id"])
 
         @dispatcher.message(F.chat.type == ChatType.PRIVATE, F.text)
-        async def private_message_handler(message):
+        async def private_consent_handler(message):
             # Consent is accepted only from this account's own sender ID in a private chat.
             if str(getattr(message, "sender_id", "")) != own_user_id:
                 return
-
             text = str(getattr(message, "text", "") or "")
-            if _normalize_text(text) == _normalize_text(CONSENT_TEXT):
-                async with consent_lock:
-                    current = next(
-                        (item for item in accounts if str(item.get("id")) == account_id),
-                        None,
-                    )
-                    if current is None:
-                        return
-                    existing = current.get("group_consent")
-                    if isinstance(existing, dict) and existing.get("version") == CONSENT_VERSION:
-                        await message.reply("رضایت این اکانت قبلاً ثبت شده است. وضعیت: تأییدشده ✅")
-                        return
-                    current["group_consent"] = {
-                        "status": "approved",
-                        "scope": "manual_group_management",
-                        "version": CONSENT_VERSION,
-                        "approved_at": datetime.now(timezone.utc).isoformat(),
-                    }
-                    _save_accounts(accounts)
-                await message.reply("رضایت ثبت شد؛ این اکانت برای قابلیت‌های مجاز مدیریت گروه تأیید شد. ✅")
+            if _normalize_text(text) != _normalize_text(CONSENT_TEXT):
                 return
 
-            if not text.startswith(("/join", "/joinstatus", "/joinconfirm", "/joincancel")):
+            async with consent_lock:
+                current = next(
+                    (item for item in accounts if str(item.get("id")) == account_id),
+                    None,
+                )
+                if current is None:
+                    return
+                existing = current.get("group_consent")
+                if isinstance(existing, dict) and existing.get("version") == CONSENT_VERSION:
+                    await message.reply("رضایت این اکانت قبلاً ثبت شده است. وضعیت: تأییدشده ✅")
+                    return
+                current["group_consent"] = {
+                    "status": "approved",
+                    "scope": "manual_group_management",
+                    "version": CONSENT_VERSION,
+                    "approved_at": datetime.now(timezone.utc).isoformat(),
+                }
+                _save_accounts(accounts)
+            await message.reply("رضایت ثبت شد؛ این اکانت برای قابلیت‌های مجاز مدیریت دستی گروه تأیید شد. ✅")
+
+        @dispatcher.message(F.text.startswith("/join"))
+        async def join_command_handler(message):
+            if str(getattr(message, "sender_id", "")) not in authorized_sender_ids:
                 return
 
             chat = getattr(message, "chat", None)
@@ -116,23 +119,24 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
                     seen_messages.clear()
                     seen_messages.add(key)
 
-            response = process_chat_command(text, accounts)
+            response = process_chat_command(str(message.text), accounts)
             if response:
                 await message.reply(response)
 
     for item, session_path in ready:
         dispatcher = Dispatcher()
         register_handlers(dispatcher, item)
-        client = Client(
-            dispatcher,
-            session_file=str(session_path),
-            token=str(item["access_token"]),
+        clients.append(
+            Client(
+                dispatcher,
+                session_file=str(session_path),
+                token=str(item["access_token"]),
+            )
         )
-        clients.append(client)
 
     print(f"دریافت‌کننده برای {len(clients)} اکانت آماده است.")
     print(f"برای ثبت رضایت، در گفت‌وگوی خصوصی همان اکانت بنویس: {CONSENT_TEXT}")
-    print("دستورهای پیگیری گروه نیز در چت بله دریافت می‌شوند؛ برای توقف Ctrl+C بزن.")
+    print("دستورهای پیگیری گروه همچنان در چت‌های بله دریافت می‌شوند؛ برای توقف Ctrl+C بزن.")
     try:
         await asyncio.gather(*(client.start() for client in clients))
     finally:
