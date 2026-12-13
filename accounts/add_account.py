@@ -125,6 +125,10 @@ def validate_two_factor(transaction_hash: str, password: str) -> str:
 
 
 def looks_like_two_factor_error(error: Exception) -> bool:
+    """Return True only for an explicit server password challenge.
+
+    A missing access token alone is not proof that the account requires 2FA.
+    """
     message = str(error).lower()
     markers = (
         "password_required",
@@ -132,10 +136,23 @@ def looks_like_two_factor_error(error: Exception) -> bool:
         "two factor",
         "two-factor",
         "2fa",
-        "validatepassword",
-        "no access_token found",
     )
     return any(marker in message for marker in markers)
+
+
+def explain_auth_error(error: Exception) -> None:
+    """Print a safe, useful explanation without exposing server payloads."""
+    message = str(error).lower()
+    if any(term in message for term in (
+        "old version", "outdated", "version is not supported",
+        "نسخه", "پشتیبانی نمی‌شود", "پشتیبانی نمی شود",
+    )):
+        print("سرور بله این نسخه از کلاینت ورود را نمی‌پذیرد.")
+        print("با این SDK نمی‌توانیم این محدودیت نسخه را با اطمینان برطرف کنیم.")
+        print("از کلاینت رسمی و به‌روز بله استفاده کن و فعلاً درخواست کد را تکرار نکن.")
+    else:
+        print(f"درخواست احراز هویت ناموفق بود ({type(error).__name__}).")
+        print("پاسخ خام سرور برای محافظت از اطلاعات حساب نمایش داده نمی‌شود.")
 
 
 async def verify_token(token: str) -> str:
@@ -169,8 +186,7 @@ def add_account() -> None:
         token = result.access_token
     except Exception as exc:
         if not looks_like_two_factor_error(exc):
-            print(f"تأیید کد ناموفق بود ({type(exc).__name__}).")
-            print("کد را بررسی کن یا بعداً دوباره تلاش کن.")
+            explain_auth_error(exc)
             return
 
         password = getpass.getpass("رمز دومرحله‌ای بله: ")
