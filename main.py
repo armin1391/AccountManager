@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from group_manager import handle_join_command, show_group_history
+
 try:
     from aiobale import Client
 except ImportError:
@@ -162,6 +164,8 @@ async def main_async() -> None:
             print("1) افزودن اکانت بله")
             print("2) نمایش اکانت‌ها")
             print("3) حذف اکانت از فهرست")
+            print("4) مدیریت دستی گروه‌ها (/join)")
+            print("5) نمایش سابقه گروه‌ها")
             print("0) خروج")
             choice = (await asyncio.to_thread(input, "\nانتخاب: ")).strip()
             if choice == "1":
@@ -175,6 +179,11 @@ async def main_async() -> None:
             elif choice == "3":
                 accounts = await asyncio.to_thread(remove_account, accounts)
                 clients = restore_clients(accounts)
+            elif choice == "4":
+                command = (await asyncio.to_thread(input, "دستور را وارد کن (مثال /join @group 2): ")).strip()
+                await asyncio.to_thread(handle_join_command, command, accounts)
+            elif choice == "5":
+                await asyncio.to_thread(show_group_history)
             elif choice == "0":
                 print("خروج از AccountManager.")
                 break
