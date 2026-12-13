@@ -174,7 +174,21 @@ def add_account() -> None:
     account_id = next_account_id(config["accounts"])
 
     print("\nدر حال درخواست کد تأیید از بله...")
-    auth_session = auth.start_phone_auth(phone)
+    try:
+        auth_session = auth.start_phone_auth(phone)
+    except Exception as exc:
+        explain_auth_error(exc)
+        return
+
+    if not getattr(auth_session, "transaction_hash", ""):
+        print("سرور شناسه درخواست ورود را برنگرداند؛ کدی درخواست نشده است.")
+        return
+
+    sent_code_type = getattr(auth_session, "sent_code_type", None)
+    print(f"پاسخ درخواست ورود دریافت شد؛ نوع ارسال اعلام‌شده: {sent_code_type}")
+    if sent_code_type in (None, 0):
+        print("ارسال پیامک از طرف سرور تأیید نشد؛ کد یا رمز وارد نکن.")
+        return
 
     otp = getpass.getpass("کد تأیید: ").strip()
     if not otp:
