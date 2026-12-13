@@ -61,7 +61,7 @@ def process_chat_command(command: str, accounts: list[dict[str, Any]]) -> str | 
         if capacity <= 0:
             return f"ظرفیت گروه {group} تکمیل است (۵/۵)."
         count = min(requested, capacity)
-        candidates = [a for a in accounts if a.get("id") and str(a["id"]) not in used]
+        candidates = [\n            a for a in accounts\n            if a.get("id") and a.get("access_token") and a.get("session_file")\n            and str(a["id"]) not in used\n        ]
         if not candidates:
             return "اکانت واجد شرایطی باقی نمانده است."
         selected = candidates[:count]
