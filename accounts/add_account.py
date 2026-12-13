@@ -1,13 +1,11 @@
-"""Add a personal Bale account using the same bale-sdk login flow as the
-working reference project.
+"""Add an authorized personal Bale account using aiobale-py.
 
-Access tokens are stored only in the local, git-ignored config/accounts.json.
-Never upload that file or share its contents.
+The account session is stored locally in config/sessions/*.bale.
+Never upload or share session files.
 """
 from __future__ import annotations
 
 import asyncio
-import getpass
 import json
 import re
 import sys
@@ -16,8 +14,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from bale import BaleClient
-    from bale.auth import login
+    from aiobale import Client
 except ImportError:
     print("کتابخانه نصب نیست. اجرا کن: pip install -r requirements.txt")
     raise SystemExit(1)
@@ -26,10 +23,11 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = PROJECT_ROOT / "config"
 CONFIG_FILE = CONFIG_DIR / "accounts.json"
+SESSIONS_DIR = CONFIG_DIR / "sessions"
 
 
-def normalize_phone(value: str) -> int:
-    """Convert a phone number to Bale's international integer format."""
+def normalize_phone(value: str) -> str:
+    """Convert Persian/Arabic digits and normalize an Iranian phone number."""
     translation = str.maketrans(
         "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩",
         "01234567890123456789",
@@ -41,14 +39,13 @@ def normalize_phone(value: str) -> int:
     elif digits.startswith("0"):
         digits = "98" + digits[1:]
 
-    if not digits or len(digits) < 10:
-        raise ValueError("شماره تلفن معتبر نیست. شماره را با کد کشور وارد کن.")
+    if len(digits) < 10:
+        raise ValueError("شماره تلفن معتبر نیست.")
 
-    return int(digits)
+    return digits
 
 
 def load_config() -> dict[str, Any]:
-    """Read the local account registry."""
     if not CONFIG_FILE.exists():
         return {"accounts": []}
 
@@ -64,9 +61,10 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(data: dict[str, Any]) -> None:
-    """Write tokens locally with owner-only permissions."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_DIR.chmod(0o700)
+    SESSIONS_DIR.chmod(0o700)
 
     temp_file = CONFIG_FILE.with_suffix(".tmp")
     temp_file.write_text(
@@ -78,9 +76,8 @@ def save_config(data: dict[str, Any]) -> None:
     CONFIG_FILE.chmod(0o600)
 
 
-def mask_phone(phone: int) -> str:
-    digits = str(phone)
-    return "****" + digits[-4:]
+def mask_phone(phone: str) -> str:
+    return "****" + phone[-4:]
 
 
 def next_account_id(accounts: list[dict[str, Any]]) -> str:
@@ -91,70 +88,82 @@ def next_account_id(accounts: list[dict[str, Any]]) -> str:
     return f"account_{index:03d}"
 
 
-async def verify_token(token: str) -> str:
-    """Verify the returned token using BaleClient and read the account title."""
-    async with BaleClient(token) as client:
-        me = await client.get_me()
-        return getattr(me, "title", "") or "اکانت بله"
+async def authenticate(phone: str, session_path: Path) -> dict[str, Any]:
+    """Login, verify a live connection, then close it while keeping the session."""
+    client = Client(
+        session_file=str(session_path),
+        phone_number=phone,
+    )
+
+    try:
+        # aiobale performs OTP and optional two-step password prompts in the terminal.
+        # Background mode returns after the connection handshake succeeds.
+        await asyncio.wait_for(
+            client.start(run_in_background=True, signal_handling=False),
+            timeout=180,
+        )
+
+        me = client.me
+        if not client.token or me is None:
+            raise RuntimeError("ورود کامل نشد یا اطلاعات حساب دریافت نشد.")
+
+        return {
+            "title": str(getattr(me, "name", None) or "اکانت بله"),
+            "user_id": str(getattr(me, "id", "") or ""),
+        }
+    finally:
+        await client.stop()
 
 
 def add_account() -> None:
-    print("\n=== افزودن اکانت بله با bale-sdk ===")
-    print("شماره و کد تأیید فقط در همین ترمینال وارد می‌شوند.")
-    print("برای لغو، هر زمان Ctrl+C بزن.\n")
+    print("\n=== افزودن اکانت بله با aiobale ===")
+    print("شماره، کد تأیید و در صورت نیاز رمز دومرحله‌ای را فقط در ترمینال وارد کن.")
+    print("برای لغو، Ctrl+C بزن.\n")
 
-    phone = normalize_phone(input("شماره تلفن با کد کشور: ").strip())
-
+    phone = normalize_phone(input("شماره تلفن: ").strip())
     config = load_config()
     account_id = next_account_id(config["accounts"])
 
-    print("\nدر حال ورود با روش رسمی login داخل bale-sdk...")
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    SESSIONS_DIR.chmod(0o700)
+    session_path = SESSIONS_DIR / f"{account_id}.bale"
+
+    print("\nدر حال شروع ورود و بررسی اتصال...")
     try:
-        # This is the same login flow used by the user's working reference app.
-        result = login(
-            phone,
-            lambda: getpass.getpass("کد تأیید بله: "),
-        )
+        account = asyncio.run(authenticate(phone, session_path))
+    except asyncio.TimeoutError:
+        print("زمان ورود یا اتصال تمام شد؛ نشست ثبت نشد.")
+        session_path.unlink(missing_ok=True)
+        return
     except Exception as exc:
-        print(f"ورود ناموفق بود ({type(exc).__name__}).")
-        print("اگر بله پیام قدیمی‌بودن نسخه یا عدم پشتیبانی نشان داد،")
-        print("از نسخه به‌روز برنامه رسمی استفاده کن و ورود را پشت‌سرهم تکرار نکن.")
+        print(f"ورود یا بررسی اتصال ناموفق بود ({type(exc).__name__}).")
+        print("اگر بله محدودیت نسخه یا درخواست ورود را رد کرد، از برنامه رسمی به‌روز استفاده کن.")
+        session_path.unlink(missing_ok=True)
         return
 
-    token = getattr(result, "access_token", None)
-    if not isinstance(token, str) or not token.strip():
-        print("ورود کامل نشد؛ SDK توکن معتبری برنگرداند.")
+    if not session_path.is_file() or session_path.stat().st_size == 0:
+        print("فایل نشست ساخته نشد؛ اکانت به فهرست اضافه نشد.")
         return
 
-    print("\nدر حال بررسی Access Token...")
-    try:
-        verified_title = asyncio.run(verify_token(token))
-    except Exception as exc:
-        print(f"توکن دریافت شد، اما بررسی اتصال موفق نبود ({type(exc).__name__}).")
-        print("برای جلوگیری از ثبت نشست نامعتبر، چیزی در کانفیگ ذخیره نشد.")
-        return
-
-    account_title = (
-        getattr(result, "user_name", None)
-        or verified_title
-        or "اکانت بله"
-    )
+    session_path.chmod(0o600)
+    relative_session = session_path.relative_to(PROJECT_ROOT).as_posix()
 
     config["accounts"].append({
         "id": account_id,
         "phone_masked": mask_phone(phone),
-        "title": str(account_title),
-        "access_token": token,
+        "title": account["title"],
+        "user_id": account["user_id"],
+        "session_file": relative_session,
         "added_at": datetime.now(timezone.utc).isoformat(),
     })
     save_config(config)
 
-    print("\nاکانت با موفقیت اضافه شد.")
+    print("\nورود و بررسی اتصال موفق بود.")
     print(f"شناسه: {account_id}")
-    print(f"نام: {account_title}")
+    print(f"نام: {account['title']}")
     print(f"شماره: {mask_phone(phone)}")
-    print("Access Token در config/accounts.json ذخیره شد.")
-    print("این فایل محلی است و در Git نادیده گرفته می‌شود.")
+    print(f"نشست محلی ذخیره شد: {relative_session}")
+    print("فایل نشست مثل رمز عبور محرمانه است؛ آن را ارسال یا در GitHub بارگذاری نکن.")
 
 
 def main() -> None:
@@ -163,7 +172,6 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nفرایند لغو شد.")
     except Exception as exc:
-        # Never print token, OTP, password, or raw server response.
         print(f"افزودن اکانت ناموفق بود ({type(exc).__name__}).")
         sys.exit(1)
 
