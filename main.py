@@ -1,6 +1,6 @@
 """Main local entry point for AccountManager.
 
-This CLI manages locally authorized Bale accounts. It never prints access tokens.
+This CLI manages locally authorized Bale accounts. Session contents are never printed.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 CONFIG_DIR = ROOT / "config"
 CONFIG_FILE = CONFIG_DIR / "accounts.json"
+SESSIONS_DIR = (CONFIG_DIR / "sessions").resolve()
 
 
 def load_accounts() -> list[dict[str, Any]]:
@@ -83,19 +84,31 @@ def remove_account() -> None:
         print("شناسه پیدا نشد.")
         return
 
-    confirm = input(
-        f"اکانت {account_id} حذف شود؟ (y/N): "
-    ).strip().lower()
+    confirm = input(f"اکانت {account_id} حذف شود؟ (y/N): ").strip().lower()
     if confirm != "y":
         print("حذف لغو شد.")
         return
+
+    session_value = selected.get("session_file")
+    if session_value:
+        session_path = (ROOT / str(session_value)).resolve()
+        try:
+            session_path.relative_to(SESSIONS_DIR)
+        except ValueError:
+            print("مسیر فایل نشست معتبر نیست؛ برای امنیت، حذف انجام نشد.")
+            return
+        try:
+            session_path.unlink(missing_ok=True)
+        except OSError:
+            print("فایل نشست حذف نشد؛ اکانت از فهرست هم حذف نشد.")
+            return
 
     accounts = [
         item for item in accounts
         if str(item.get("id")) != account_id
     ]
     save_accounts(accounts)
-    print("اکانت از فهرست محلی حذف شد.")
+    print("اکانت و فایل نشست محلی آن حذف شدند.")
 
 
 def main() -> None:
