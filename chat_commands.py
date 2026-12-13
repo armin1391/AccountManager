@@ -39,7 +39,6 @@ def _save_accounts(accounts: list[dict[str, Any]]) -> None:
 async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
     try:
         from aiobale import Client, Dispatcher, F
-        from aiobale.enums import ChatType
     except ImportError:
         print("aiobale-py نصب نیست؛ ابتدا requirements.txt را نصب کن.")
         return
@@ -61,6 +60,34 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
         return
 
     authorized_sender_ids = {str(item["user_id"]) for item, _ in ready}
+
+    # رضایت از طریق ترمینال و جداگانه برای هر اکانت ثبت می‌شود.
+    changed = False
+    for account, _ in ready:
+        consent = account.get("group_consent")
+        if isinstance(consent, dict) and consent.get("status") == "approved" and consent.get("scope") == "manual_group_management" and consent.get("version") == CONSENT_VERSION:
+            print(f"رضایت {account.get('id', 'اکانت')} قبلاً ثبت شده است. ✅")
+            continue
+        print("\\n======================================")
+        print(f"ثبت رضایت برای اکانت: {account.get('id', 'نامشخص')}")
+        print(f"شناسه اکانت: {account.get('user_id', 'نامشخص')}")
+        print("این رضایت فقط برای قابلیت‌های مجاز مدیریت دستی گروه است.")
+        print("عضویت خودکار یا دور زدن محدودیت‌های بله فعال نمی‌شود.")
+        answer = input("برای تأیید، دقیقاً بنویس «تایید»: ").strip()
+        if answer == "تایید":
+            account["group_consent"] = {
+                "status": "approved",
+                "scope": "manual_group_management",
+                "version": CONSENT_VERSION,
+                "approved_at": datetime.now(timezone.utc).isoformat(),
+            }
+            changed = True
+            print("رضایت این اکانت ثبت شد. ✅")
+        else:
+            print("رضایت ثبت نشد؛ این اکانت در انتخاب‌های گروهی استفاده نمی‌شود.")
+    if changed:
+        _save_accounts(accounts)
+
     clients: list[Client] = []
     seen_messages: set[tuple[str, str]] = set()
     seen_lock = asyncio.Lock()
@@ -69,35 +96,6 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
     def register_handlers(dispatcher: Dispatcher, account: dict[str, Any]) -> None:
         own_user_id = str(account["user_id"])
         account_id = str(account["id"])
-
-        @dispatcher.message(F.chat.type == ChatType.PRIVATE, F.text)
-        async def private_consent_handler(message):
-            # Consent is accepted only from this account's own sender ID in a private chat.
-            if str(getattr(message, "sender_id", "")) != own_user_id:
-                return
-            text = str(getattr(message, "text", "") or "")
-            if _normalize_text(text) != _normalize_text(CONSENT_TEXT):
-                return
-
-            async with consent_lock:
-                current = next(
-                    (item for item in accounts if str(item.get("id")) == account_id),
-                    None,
-                )
-                if current is None:
-                    return
-                existing = current.get("group_consent")
-                if isinstance(existing, dict) and existing.get("version") == CONSENT_VERSION:
-                    await message.reply("رضایت این اکانت قبلاً ثبت شده است. وضعیت: تأییدشده ✅")
-                    return
-                current["group_consent"] = {
-                    "status": "approved",
-                    "scope": "manual_group_management",
-                    "version": CONSENT_VERSION,
-                    "approved_at": datetime.now(timezone.utc).isoformat(),
-                }
-                _save_accounts(accounts)
-            await message.reply("رضایت ثبت شد؛ این اکانت برای قابلیت‌های مجاز مدیریت دستی گروه تأیید شد. ✅")
 
         @dispatcher.message(F.text.startswith("/join"))
         async def join_command_handler(message):
@@ -134,9 +132,9 @@ async def run_chat_listeners(accounts: list[dict[str, Any]]) -> None:
             )
         )
 
-    print(f"دریافت‌کننده برای {len(clients)} اکانت آماده است.")
-    print(f"برای ثبت رضایت، در گفت‌وگوی خصوصی همان اکانت بنویس: {CONSENT_TEXT}")
-    print("دستورهای پیگیری گروه همچنان در چت‌های بله دریافت می‌شوند؛ برای توقف Ctrl+C بزن.")
+    approved_count = sum(1 for item, _ in ready if isinstance(item.get("group_consent"), dict) and item["group_consent"].get("status") == "approved" and item["group_consent"].get("scope") == "manual_group_management" and item["group_consent"].get("version") == CONSENT_VERSION)
+    print(f"دریافت‌کننده برای {len(clients)} اکانت آماده است؛ رضایت ثبت‌شده: {approved_count}.")
+    print("دستورهای پیگیری گروه فقط از اکانت‌های دارای رضایت استفاده می‌کنند؛ برای توقف Ctrl+C بزن.")
     try:
         await asyncio.gather(*(client.start() for client in clients))
     finally:
