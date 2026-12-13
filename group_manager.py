@@ -64,6 +64,9 @@ def process_chat_command(command: str, accounts: list[dict[str, Any]]) -> str | 
         candidates = [
             a for a in accounts
             if a.get("id") and a.get("access_token") and a.get("session_file")
+            and isinstance(a.get("group_consent"), dict)
+            and a["group_consent"].get("status") == "approved"
+            and a["group_consent"].get("scope") == "manual_group_management"
             and str(a["id"]) not in used
         ]
         if not candidates:
