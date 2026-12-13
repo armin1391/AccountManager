@@ -34,7 +34,7 @@ def normalize_phone(value: str) -> int:
         "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩",
         "01234567890123456789",
     )
-    digits = re.sub(r"\\D", "", value.translate(translation))
+    digits = re.sub(r"\D", "", value.translate(translation))
 
     if digits.startswith("00"):
         digits = digits[2:]
@@ -70,7 +70,7 @@ def save_config(data: dict[str, Any]) -> None:
 
     temp_file = CONFIG_FILE.with_suffix(".tmp")
     temp_file.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\\n",
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     temp_file.chmod(0o600)
@@ -99,16 +99,16 @@ async def verify_token(token: str) -> str:
 
 
 def add_account() -> None:
-    print("\\n=== افزودن اکانت بله با bale-sdk ===")
+    print("\n=== افزودن اکانت بله با bale-sdk ===")
     print("شماره و کد تأیید فقط در همین ترمینال وارد می‌شوند.")
-    print("برای لغو، هر زمان Ctrl+C بزن.\\n")
+    print("برای لغو، هر زمان Ctrl+C بزن.\n")
 
     phone = normalize_phone(input("شماره تلفن با کد کشور: ").strip())
 
     config = load_config()
     account_id = next_account_id(config["accounts"])
 
-    print("\\nدر حال ورود با روش رسمی login داخل bale-sdk...")
+    print("\nدر حال ورود با روش رسمی login داخل bale-sdk...")
     try:
         # This is the same login flow used by the user's working reference app.
         result = login(
@@ -126,7 +126,7 @@ def add_account() -> None:
         print("ورود کامل نشد؛ SDK توکن معتبری برنگرداند.")
         return
 
-    print("\\nدر حال بررسی Access Token...")
+    print("\nدر حال بررسی Access Token...")
     try:
         verified_title = asyncio.run(verify_token(token))
     except Exception as exc:
@@ -149,7 +149,7 @@ def add_account() -> None:
     })
     save_config(config)
 
-    print("\\nاکانت با موفقیت اضافه شد.")
+    print("\nاکانت با موفقیت اضافه شد.")
     print(f"شناسه: {account_id}")
     print(f"نام: {account_title}")
     print(f"شماره: {mask_phone(phone)}")
@@ -161,7 +161,7 @@ def main() -> None:
     try:
         add_account()
     except KeyboardInterrupt:
-        print("\\nفرایند لغو شد.")
+        print("\nفرایند لغو شد.")
     except Exception as exc:
         # Never print token, OTP, password, or raw server response.
         print(f"افزودن اکانت ناموفق بود ({type(exc).__name__}).")
