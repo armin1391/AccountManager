@@ -9,7 +9,7 @@ from config import (
 )
 from payment import (
     create_pending_transaction, validate_precheckout,
-    mark_paid, mark_failed,
+    mark_paid,
 )
 
 logging.basicConfig(
@@ -97,7 +97,8 @@ class BaleBot:
                 "start_parameter": "donate",
             })
         except Exception:
-            mark_failed(payload_id)
+            # A network timeout can happen after Bale has accepted the invoice.
+            # Keep the pending record so a real successful payment can still match.
             raise
 
     def handle_message(self, message):
@@ -108,7 +109,7 @@ class BaleBot:
         successful_payment = message.get("successful_payment")
         if successful_payment:
             payload_id = successful_payment.get("invoice_payload", "")
-            paid = mark_paid(payload_id, successful_payment)
+            paid = mark_paid(payload_id, successful_payment, chat_id)
             if paid:
                 amount_rial = successful_payment.get("total_amount", 0)
                 amount_toman = amount_rial // 10
@@ -186,8 +187,11 @@ class BaleBot:
         payload_id = query.get("invoice_payload", "")
         currency = query.get("currency", "")
         total_amount = query.get("total_amount", 0)
+        user_id = (query.get("from") or {}).get("id")
 
-        valid = validate_precheckout(payload_id, currency, total_amount)
+        valid = validate_precheckout(
+            payload_id, currency, total_amount, user_id
+        )
         answer = {
             "pre_checkout_query_id": query_id,
             "ok": bool(valid),
