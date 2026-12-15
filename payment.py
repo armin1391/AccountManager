@@ -45,22 +45,23 @@ def create_pending_transaction(user_id, chat_id, amount_toman, amount_rial):
     return payload
 
 
-def validate_precheckout(payload, currency, total_amount):
+def validate_precheckout(payload, currency, total_amount, user_id):
     if not payload or currency != "IRR":
         return False
     with connect() as db:
         row = db.execute(
-            "SELECT amount_rial, status FROM payments WHERE payload = ?",
+            "SELECT amount_rial, status, user_id FROM payments WHERE payload = ?",
             (payload,),
         ).fetchone()
     return bool(
         row
         and row["status"] == "PENDING"
         and row["amount_rial"] == total_amount
+        and row["user_id"] == user_id
     )
 
 
-def mark_paid(payload, successful_payment):
+def mark_paid(payload, successful_payment, chat_id):
     if not payload:
         return False
     if successful_payment.get("currency") != "IRR":
@@ -73,12 +74,12 @@ def mark_paid(payload, successful_payment):
 
     with connect() as db:
         row = db.execute(
-            "SELECT amount_rial, status FROM payments WHERE payload = ?",
+            "SELECT amount_rial, status, chat_id FROM payments WHERE payload = ?",
             (payload,),
         ).fetchone()
         if not row or row["status"] != "PENDING":
             return False
-        if row["amount_rial"] != total_amount:
+        if row["amount_rial"] != total_amount or row["chat_id"] != chat_id:
             return False
         db.execute("""
             UPDATE payments
