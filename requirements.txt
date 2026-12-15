@@ -1,7 +1,0 @@
-# Termux Python 3.13 ARM64 wheel source for pydantic-core
---extra-index-url https://termux-user-repository.github.io/pypi/
-
-# Pin matching dependencies for Termux
-pydantic==2.12.5
-pydantic-core==2.41.5
-aiobale-py==0.3.10
