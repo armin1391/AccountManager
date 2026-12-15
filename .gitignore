@@ -1,4 +1,8 @@
 .env
+config.py
+payments.db
+payments.db-shm
+payments.db-wal
 .venv/
 venv/
 __pycache__/
